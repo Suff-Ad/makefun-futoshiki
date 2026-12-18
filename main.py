@@ -40,7 +40,6 @@ def _solve_one(n, grid, ineqs):
         gt[a].append(b)
         lt[b].append(a)
         indeg[b] += 1
-    # topological order (Kahn) for static chain bounds
     order = []
     stack = [i for i in range(nn) if indeg[i] == 0]
     ind = indeg[:]
@@ -77,62 +76,121 @@ def _solve_one(n, grid, ineqs):
             dom[i] = 1 << (v - 1)
     gt = [tuple(x) for x in gt]
     lt = [tuple(x) for x in lt]
+    wdeg = [1] * nn
+    cell_ineqs = [[] for _ in range(nn)]
+    for k, (a, b) in enumerate(ineqs):
+        cell_ineqs[a].append(k)
+        cell_ineqs[b].append(k)
+    wcell = [2 + len(cell_ineqs[i]) for i in range(nn)]
 
     inq = bytearray(nn)
     queue = []
     qappend = queue.append
+    qpop = queue.pop
     dirty = bytearray(2 * n)
 
-    def mark_dirty(i):
-        u0, u1 = cell_units[i]
-        dirty[u0] = 1
-        dirty[u1] = 1
-
     def propagate():
+        dom_l = dom
+        peers_l = peers
+        gt_l = gt
+        lt_l = lt
+        above_l = above
+        below_l = below
+        cu = cell_units
         while queue:
-            i = queue.pop()
+            i = qpop()
             inq[i] = 0
-            d = dom[i]
+            d = dom_l[i]
             if d == 0:
+                wdeg[i] += 1
+                r0 = i // n
+                c0 = i % n
+                for cc in range(n):
+                    wcell[r0 * n + cc] += 1
+                for rr in range(n):
+                    wcell[rr * n + c0] += 1
+                for k in cell_ineqs[i]:
+                    a2, b2 = ineqs[k]
+                    wcell[a2] += 1
+                    wcell[b2] += 1
                 return False
             if d & (d - 1) == 0:
                 nd = ~d
-                for p in peers[i]:
-                    dp = dom[p]
+                for p in peers_l[i]:
+                    dp = dom_l[p]
                     if dp & d:
                         dp &= nd
                         if dp == 0:
+                            wdeg[p] += 1
+                            r0 = p // n
+                            c0 = p % n
+                            for cc in range(n):
+                                wcell[r0 * n + cc] += 1
+                            for rr in range(n):
+                                wcell[rr * n + c0] += 1
+                            for k in cell_ineqs[p]:
+                                a2, b2 = ineqs[k]
+                                wcell[a2] += 1
+                                wcell[b2] += 1
                             return False
-                        dom[p] = dp
-                        mark_dirty(p)
+                        dom_l[p] = dp
+                        u0, u1 = cu[p]
+                        dirty[u0] = 1
+                        dirty[u1] = 1
                         if not inq[p]:
                             inq[p] = 1
                             qappend(p)
-            gti = gt[i]
-            lti = lt[i]
+            gti = gt_l[i]
             if gti:
-                ab = above[(d & -d).bit_length() - 1]
+                ab = above_l[(d & -d).bit_length() - 1]
                 for j in gti:
-                    dj = dom[j]
+                    dj = dom_l[j]
                     nj = dj & ab
                     if nj != dj:
                         if nj == 0:
+                            wdeg[j] += 1
+                            r0 = j // n
+                            c0 = j % n
+                            for cc in range(n):
+                                wcell[r0 * n + cc] += 1
+                            for rr in range(n):
+                                wcell[rr * n + c0] += 1
+                            for k in cell_ineqs[j]:
+                                a2, b2 = ineqs[k]
+                                wcell[a2] += 1
+                                wcell[b2] += 1
                             return False
-                        dom[j] = nj
-                        mark_dirty(j)
+                        dom_l[j] = nj
+                        u0, u1 = cu[j]
+                        dirty[u0] = 1
+                        dirty[u1] = 1
                         if not inq[j]:
                             inq[j] = 1
                             qappend(j)
+            lti = lt_l[i]
             if lti:
-                bl = below[d.bit_length() - 1]
+                bl = below_l[d.bit_length() - 1]
                 for j in lti:
-                    dj = dom[j]
+                    dj = dom_l[j]
                     nj = dj & bl
                     if nj != dj:
                         if nj == 0:
+                            wdeg[j] += 1
+                            r0 = j // n
+                            c0 = j % n
+                            for cc in range(n):
+                                wcell[r0 * n + cc] += 1
+                            for rr in range(n):
+                                wcell[rr * n + c0] += 1
+                            for k in cell_ineqs[j]:
+                                a2, b2 = ineqs[k]
+                                wcell[a2] += 1
+                                wcell[b2] += 1
                             return False
-                        dom[j] = nj
-                        mark_dirty(j)
+                        dom_l[j] = nj
+                        u0, u1 = cu[j]
+                        dirty[u0] = 1
+                        dirty[u1] = 1
                         if not inq[j]:
                             inq[j] = 1
                             qappend(j)
@@ -140,6 +198,8 @@ def _solve_one(n, grid, ineqs):
 
     def hidden_singles():
         made = False
+        dom_l = dom
+        cu = cell_units
         for u in range(2 * n):
             if not dirty[u]:
                 continue
@@ -148,7 +208,7 @@ def _solve_one(n, grid, ineqs):
             ones = 0
             twos = 0
             for i in unit:
-                d = dom[i]
+                d = dom_l[i]
                 twos |= ones & d
                 ones |= d
             if ones != full:
@@ -158,10 +218,12 @@ def _solve_one(n, grid, ineqs):
                 bit = singles & -singles
                 singles ^= bit
                 for i in unit:
-                    if dom[i] & bit:
-                        if dom[i] != bit:
-                            dom[i] = bit
-                            mark_dirty(i)
+                    if dom_l[i] & bit:
+                        if dom_l[i] != bit:
+                            dom_l[i] = bit
+                            u0, u1 = cu[i]
+                            dirty[u0] = 1
+                            dirty[u1] = 1
                             if not inq[i]:
                                 inq[i] = 1
                                 qappend(i)
@@ -179,28 +241,42 @@ def _solve_one(n, grid, ineqs):
             if not hs:
                 break
         bi = -1
-        bc = 99
+        best = 1e18
         for i in range(nn):
             d = dom[i]
             if d & (d - 1):
-                c = d.bit_count()
-                if c < bc:
-                    bc = c
+                score = d.bit_count() / wcell[i]
+                if score < best:
+                    best = score
                     bi = i
-                    if c == 2:
-                        break
         if bi < 0:
             return True
         saved = dom[:]
         saved_dirty = bytes(dirty)
         d = dom[bi]
+        vals = []
         while d:
             bit = d & -d
             d ^= bit
+            score = 0
+            for p in peers[bi]:
+                if dom[p] & bit:
+                    score += 1
+            for p in gt[bi]:
+                if dom[p] & bit:
+                    score += 1
+            for p in lt[bi]:
+                if dom[p] & bit:
+                    score += 1
+            vals.append((score, bit))
+        vals.sort()
+        for _, bit in vals:
             dom[:] = saved
             dirty[:] = saved_dirty
             dom[bi] = bit
-            mark_dirty(bi)
+            u0, u1 = cell_units[bi]
+            dirty[u0] = 1
+            dirty[u1] = 1
             inq[bi] = 1
             qappend(bi)
             if search():
@@ -212,7 +288,9 @@ def _solve_one(n, grid, ineqs):
     for i in range(nn):
         inq[i] = 1
         qappend(i)
-        mark_dirty(i)
+        u0, u1 = cell_units[i]
+        dirty[u0] = 1
+        dirty[u1] = 1
     if not search():
         return None
     return [dom[i].bit_length() for i in range(nn)]
