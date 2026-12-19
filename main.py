@@ -196,10 +196,11 @@ def _solve_one(n, grid, ineqs):
                             qappend(j)
         return True
 
-    def hidden_singles():
+    def hidden_singles(depth):
         made = False
         dom_l = dom
         cu = cell_units
+        pairs_active = n >= 7 and depth >= 6
         for u in range(2 * n):
             if not dirty[u]:
                 continue
@@ -207,12 +208,16 @@ def _solve_one(n, grid, ineqs):
             unit = units[u]
             ones = 0
             twos = 0
+            twos_list = [] if pairs_active else None
             for i in unit:
                 d = dom_l[i]
                 twos |= ones & d
                 ones |= d
+                if pairs_active and d.bit_count() == 2:
+                    twos_list.append((d, i))
             if ones != full:
                 return None
+            unit_single = False
             singles = ones & ~twos
             while singles:
                 bit = singles & -singles
@@ -228,14 +233,50 @@ def _solve_one(n, grid, ineqs):
                                 inq[i] = 1
                                 qappend(i)
                             made = True
+                            unit_single = True
                         break
+            if pairs_active and not unit_single and len(twos_list) >= 2:
+                # naked pairs: two cells sharing one 2-value domain bar
+                # those values from the rest of the unit
+                done = []
+                for a in range(len(twos_list)):
+                    mask_a, ia = twos_list[a]
+                    if mask_a in done:
+                        continue
+                    cnt = 1
+                    ib = -1
+                    for b in range(a + 1, len(twos_list)):
+                        if twos_list[b][0] == mask_a:
+                            cnt += 1
+                            ib = twos_list[b][1]
+                    if cnt >= 3:
+                        return None
+                    if cnt == 2:
+                        done.append(mask_a)
+                        nmask = ~mask_a
+                        for j in unit:
+                            if j == ia or j == ib:
+                                continue
+                            dj = dom_l[j]
+                            nj = dj & nmask
+                            if nj != dj:
+                                if nj == 0:
+                                    return None
+                                dom_l[j] = nj
+                                u0, u1 = cu[j]
+                                dirty[u0] = 1
+                                dirty[u1] = 1
+                                if not inq[j]:
+                                    inq[j] = 1
+                                    qappend(j)
+                                made = True
         return made
 
-    def search():
+    def search(depth):
         while True:
             if not propagate():
                 return False
-            hs = hidden_singles()
+            hs = hidden_singles(depth)
             if hs is None:
                 return False
             if not hs:
@@ -254,33 +295,38 @@ def _solve_one(n, grid, ineqs):
         saved = dom[:]
         saved_dirty = bytes(dirty)
         d = dom[bi]
-        vals = []
-        while d:
-            bit = d & -d
-            d ^= bit
-            score = 0
-            for p in peers[bi]:
-                if dom[p] & bit:
-                    score += 1
-            for p in gt[bi]:
-                if dom[p] & bit:
-                    score += 1
-            for p in lt[bi]:
-                if dom[p] & bit:
-                    score += 1
-            vals.append((score, bit))
-        vals.sort()
-        for _, bit in vals:
-            dom[:] = saved
-            dirty[:] = saved_dirty
-            dom[bi] = bit
-            u0, u1 = cell_units[bi]
-            dirty[u0] = 1
-            dirty[u1] = 1
-            inq[bi] = 1
-            qappend(bi)
-            if search():
-                return True
+        # binary branching: try the value the open inequality
+        # neighbours favour, else bar it and search on
+        g = 0
+        for p in gt[bi]:
+            if dom[p] & (dom[p] - 1):
+                g += 1
+        l = 0
+        for p in lt[bi]:
+            if dom[p] & (dom[p] - 1):
+                l += 1
+        bit = (d & -d) if g >= l else (1 << (d.bit_length() - 1))
+        dom[bi] = bit
+        u0, u1 = cell_units[bi]
+        dirty[u0] = 1
+        dirty[u1] = 1
+        inq[bi] = 1
+        qappend(bi)
+        if search(depth + 1):
+            return True
+        dom[:] = saved
+        dirty[:] = saved_dirty
+        nb = d & ~bit
+        if nb == 0:
+            return False
+        dom[bi] = nb
+        u0, u1 = cell_units[bi]
+        dirty[u0] = 1
+        dirty[u1] = 1
+        inq[bi] = 1
+        qappend(bi)
+        if search(depth + 1):
+            return True
         dom[:] = saved
         dirty[:] = saved_dirty
         return False
@@ -291,7 +337,7 @@ def _solve_one(n, grid, ineqs):
         u0, u1 = cell_units[i]
         dirty[u0] = 1
         dirty[u1] = 1
-    if not search():
+    if not search(0):
         return None
     return [dom[i].bit_length() for i in range(nn)]
 
